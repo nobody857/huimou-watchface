@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+sign/
+signing/
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.rpk
+*.log
+.env*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
