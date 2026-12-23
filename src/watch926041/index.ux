@@ -1,0 +1,383 @@
+<template>
+  <stack class="face">
+    <image class="background" src="{{background}}"></image>
+    <div class="layer" style="padding-top: {{decoTop}}px;">
+      <image class="deco" src="{{deco}}" style="opacity: {{alpha}};"></image>
+    </div>
+    <div class="layer actor"><image class="expression" src="{{expression}}"></image></div>
+    <div class="layer date-layer"><image class="tag" src="{{tag}}"></image></div>
+    <div class="layer date-row"><text class="date">{{dateText}}</text><text class="weekday">{{weekday}}</text></div>
+    <div class="layer clock-layer">
+      <div class="clock">
+        <image class="digit" src="{{hourTens}}"></image>
+        <image class="digit" src="{{hourOnes}}"></image>
+        <image class="colon" src="{{colon}}"></image>
+        <image class="digit" src="{{minuteTens}}"></image>
+        <image class="digit" src="{{minuteOnes}}"></image>
+      </div>
+    </div>
+    <div class="layer left">
+      <image class="metric" src="{{heartIcon}}"></image>
+      <text class="reading">{{heartText}}</text>
+      <text class="age">{{ageLabel}}</text>
+    </div>
+    <div class="layer right">
+      <image class="metric" src="{{batteryIcon}}"></image>
+      <text class="reading">{{batteryText}}</text>
+    </div>
+    <div class="layer speech" if="{{lowPower}}"><image class="bubble" src="./assets/charge.png"></image></div>
+    <div class="layer speech" if="{{lowPower}}"><text class="words">该充电啦</text></div>
+    <div class="touch" if="{{!picker}}">
+      <div class="topTap" onclick="openScenes"></div>
+      <div class="actorTap" onclick="interact"></div>
+    </div>
+    <div class="menu" if="{{picker}}">
+      <text class="heading">切换场景</text>
+      <text class="status">{{modeLabel}}</text>
+      <div class="row"><image class="card" src="./assets/pick-morning.png" onclick="pick0"></image><image class="card" src="./assets/pick-noon.png" onclick="pick1"></image></div>
+      <div class="row"><image class="card" src="./assets/pick-sunset.png" onclick="pick2"></image><image class="card" src="./assets/pick-night.png" onclick="pick3"></image></div>
+      <div class="actions">
+        <text class="auto" onclick="resumeAuto">跟随时间</text>
+        <text class="back" onclick="closeScenes">返回</text>
+      </div>
+    </div>
+  </stack>
+</template>
+
+<script>
+import battery from '@system.battery';
+import health from '@blueos.health.health';
+import { clockState, batteryPercent, heartRateValue, heartRateAge, heartAgeKey, apiFailure } from './logic';
+
+export default {
+  data() {
+    return {
+      background: '/watch926041/assets/night.png', dateText: '', weekday: '', tag: '/watch926041/assets/tag-night.png',
+      deco: '/watch926041/assets/deco-night.png', colon: '/watch926041/assets/colon-night.png',
+      decoTop: 130, alpha: 1, ageLabel: '',
+      hourTens: '/watch926041/assets/digit-0.png', hourOnes: '/watch926041/assets/digit-0.png',
+      minuteTens: '/watch926041/assets/digit-0.png', minuteOnes: '/watch926041/assets/digit-0.png',
+      heartIcon: '/watch926041/assets/pulse-empty.png', batteryIcon: '/watch926041/assets/power-empty.png',
+      lowPower: false,
+      batteryText: '--%', heartText: '--',
+      heartAge: '', sampleTime: '尚无测量记录', picker: false, chosen: "", period: "", modeLabel: "",
+      batteryState: '尚未读取', heartState: '尚未读取', subscriptionState: '尚未监听',
+      batteryPending: false, heartPending: false, batteryRequest: 0, heartRequest: 0,
+      readTimeout: -1,
+      active: false, generation: 0, subscribed: false,
+      clockTimer: -1, batteryTimer: -1, motionTimer: -1,
+      sample: null, motionFrame: 0, scene: '', actionTimer: -1, actionId: 0,
+      expression: '/watch926041/assets/act-idle.png'
+    };
+  },
+  onInit() { this.refreshClock(); },
+  onReady() { this.start(); },
+  onShow() { this.start(); },
+  onHide() { this.stop(); },
+  onDestroy() { this.stop(); },
+  start() {
+    if (this.active) return;
+    this.active = true;
+    this.generation++;
+    this.refreshClock();
+    this.refreshData();
+    this.scheduleClock();
+    this.batteryTimer = setInterval(() => { this.refreshData(); }, 60000);
+    // Continue while the face is visible; onHide/onDestroy release this timer.
+    this.motionFrame = 0;
+    this.animateDecor();
+    this.motionTimer = setInterval(() => { this.animateDecor(); }, 500);
+  },
+  stop() {
+    this.active = false;
+    this.setLowPower(false);
+    this.resetPose();
+    this.generation++;
+    clearTimeout(this.clockTimer);
+    clearInterval(this.batteryTimer);
+    clearInterval(this.motionTimer);
+    clearTimeout(this.readTimeout);
+    this.readTimeout = -1;
+    this.picker = false;
+    this.batteryPending = this.heartPending = false;
+    this.clockTimer = this.batteryTimer = this.motionTimer = -1;
+    if (this.subscribed) {
+      this.subscribed = false;
+      try { health.unsubscribeSample({ dataType: 0 }); } catch (e) {}
+    }
+  },
+  refreshClock() {
+    const now = new Date();
+    const state = clockState(now);
+    if (this.period !== state.theme) {
+      this.period = state.theme;
+      this.chosen = '';
+    }
+    const labels = {morning:'再眯会',noon:'单曲循环',sunset:'等雨停',night:'晚安'};
+    const next = {morning:'11:00',noon:'17:00',sunset:'22:00',night:'08:00'};
+    const theme = this.chosen || this.period;
+    if (this.scene !== theme) {
+      this.resetPose();
+      this.scene = theme;
+    }
+    this.modeLabel = this.chosen ? labels[theme] + '  ·  ' + next[this.period] + ' 恢复自动' :
+      '自动  ·  ' + labels[theme] + '  ·  ' + next[this.period] + ' 切换';
+    this.dateText = (now.getMonth() < 9 ? '0' : '') + (now.getMonth()+1) + '月' + (now.getDate()<10?'0':'') + now.getDate() + '日';
+    this.weekday = '周' + '日一二三四五六'.charAt(now.getDay());
+    const path = '/watch926041/assets/';
+    this.background = path + theme + '.png';
+    this.deco = path + 'deco-' + theme + '.png';
+    this.tag = path + 'tag-' + theme + '.png';
+    this.colon = path + 'colon-' + theme + '.png';
+    this.hourTens = '/watch926041/assets/digit-' + state.digits[0] + '.png';
+    this.hourOnes = '/watch926041/assets/digit-' + state.digits[1] + '.png';
+    this.minuteTens = '/watch926041/assets/digit-' + state.digits[2] + '.png';
+    this.minuteOnes = '/watch926041/assets/digit-' + state.digits[3] + '.png';
+    this.heartText = heartRateValue(this.sample, Date.now());
+    this.heartAge = heartRateAge(this.sample, Date.now());
+    this.refreshHeartArtwork();
+  },
+  scheduleClock() {
+    clearTimeout(this.clockTimer);
+    if (!this.active) return;
+    this.clockTimer = setTimeout(() => {
+      if (!this.active) return;
+      this.refreshClock();
+      this.scheduleClock();
+    }, 60000 - (Date.now() % 60000) + 30);
+  },
+  resetPose() {
+    this.actionId++;
+    clearTimeout(this.actionTimer);
+    this.actionTimer = -1;
+    this.expression = '/watch926041/assets/act-idle.png';
+  },
+  playPose(frames) {
+    if (!this.active || this.picker) return;
+    this.resetPose();
+    const id = this.actionId;
+    let i = 0;
+    const advance = () => {
+      if (id !== this.actionId || !this.active || this.picker) return;
+      if (i >= frames.length) { this.resetPose(); return; }
+      const frame = frames[i++];
+      this.expression = '/watch926041/assets/act-' + this.scene + '-' + frame[0] + '.png';
+      this.actionTimer = setTimeout(advance, frame[1]);
+    };
+    advance();
+  },
+  setLowPower(low) { this.lowPower = low; },
+  interact() {
+    if (!this.active || this.picker) return;
+    if (this.scene !== 'night') {
+      this.playPose([[0,110],[1,115],[2,130],[3,150],[4,200],[3,140],[2,120],[1,110],[0,95]]);
+    } else {
+      this.playPose([[0,140],[2,195],[3,220],[4,320],[3,220],[2,195],[1,400]]);
+    }
+  },
+  openScenes() { this.resetPose(); this.refreshClock(); this.picker = true; },
+  closeScenes() { this.picker = false; },
+  selectScene(value) {
+    this.refreshClock();
+    this.chosen = value;
+    this.refreshClock();
+    this.closeScenes();
+  },
+  pick0() { this.selectScene('morning'); },
+  pick1() { this.selectScene('noon'); },
+  pick2() { this.selectScene('sunset'); },
+  pick3() { this.selectScene('night'); },
+  resumeAuto() { this.selectScene(''); },
+  refreshData() {
+    if (!this.active) return;
+    clearTimeout(this.readTimeout);
+    this.refreshBattery();
+    this.startHealth();
+    const run = this.generation;
+    this.readTimeout = setTimeout(() => {
+      this.readTimeout = -1;
+      if (!this.active || run !== this.generation) return;
+      if (this.batteryPending) {
+        this.batteryPending = false;
+        this.batteryState = '读取超时，稍后重试';
+        this.setLowPower(false); this.batteryText = '--%'; this.batteryIcon = '/watch926041/assets/power-empty.png';
+      }
+      if (this.heartPending) {
+        this.heartPending = false;
+        this.heartState = '查询超时，稍后重试';
+      }
+    }, 5000);
+  },
+  receiveBattery(status, source) {
+    const value = batteryPercent(status && status.level);
+    if (value === null) return false;
+    this.batteryPending = false;
+    this.setLowPower(value < 10); this.batteryText = value + '%';
+    this.batteryIcon = '/watch926041/assets/power-' + Math.ceil(value / 10) + '.png';
+
+    this.batteryState = '读取正常 · ' + source;
+    return true;
+  },
+  refreshBattery() {
+    const run = this.generation;
+    const request = ++this.batteryRequest;
+    this.batteryPending = true;
+    this.batteryState = '正在读取';
+    // Use the runtime module declared in the manifest.
+    // Use the documented sync API first, with the async API as a fallback.
+    try {
+      if (battery && typeof battery.getStatusSync === 'function' && this.receiveBattery(battery.getStatusSync(), '同步')) return;
+    } catch (e) { console.log('Huimou battery sync: ' + apiFailure(e)); }
+    if (!battery || typeof battery.getStatus !== 'function') {
+      this.batteryPending = false;
+      this.setLowPower(false); this.batteryText = '--%'; this.batteryIcon = '/watch926041/assets/power-empty.png';
+      this.batteryState = '电量接口不可用';
+      return;
+    }
+    const fail = (data, code) => {
+      if (!this.active || run !== this.generation || request !== this.batteryRequest) return;
+      this.batteryPending = false;
+      this.setLowPower(false); this.batteryText = '--%'; this.batteryIcon = '/watch926041/assets/power-empty.png';
+      this.batteryState = apiFailure(data, code);
+      console.log('Huimou battery: ' + this.batteryState);
+    };
+    try {
+      battery.getStatus({
+        success: (status) => {
+          if (!this.active || run !== this.generation || request !== this.batteryRequest) return;
+          if (!this.receiveBattery(status, '异步')) fail(null, 'FORMAT');
+        }, fail: fail
+      });
+    } catch (e) { fail(e); }
+  },
+  refreshHeartArtwork() {
+    this.heartIcon = this.heartText === '--' ? '/watch926041/assets/pulse-empty.png' : '/watch926041/assets/pulse.png';
+    const key = heartAgeKey(this.sample, Date.now());
+    this.ageLabel = key === 'none' ? '' : key.slice(2) + (key.charAt(0) === 'h' ? '时前' : '分前');
+  },
+  receiveSample(sample) {
+    if (heartRateValue(sample, Date.now()) === '--') return false;
+    if (this.sample && sample.timeStamp < this.sample.timeStamp) return true;
+    this.sample = sample;
+    this.heartText = heartRateValue(sample, Date.now());
+    this.heartAge = heartRateAge(sample, Date.now());
+    this.refreshHeartArtwork();
+    const measured = clockState(new Date(sample.timeStamp));
+    this.sampleTime = '测量 ' + measured.digits[0] + measured.digits[1] + ':' + measured.digits[2] + measured.digits[3];
+    return true;
+  },
+  startHealth() {
+    const run = this.generation;
+    const request = ++this.heartRequest;
+    this.heartPending = false;
+    if (!health || typeof health.getRecentSamples !== 'function') {
+      this.heartState = '心率查询接口不可用';
+    } else {
+      this.heartPending = true;
+      this.heartState = '正在查询最近记录';
+      const fail = (data, code) => {
+        if (!this.active || run !== this.generation || request !== this.heartRequest) return;
+        this.heartPending = false;
+        this.heartState = apiFailure(data, code);
+        console.log('Huimou heart: ' + this.heartState);
+      };
+      try {
+        health.getRecentSamples({
+          // HEART_RATE = 0 is the documented enum value.
+          dataTypes: [0],
+          success: (samples) => {
+            if (!this.active || run !== this.generation || request !== this.heartRequest) return;
+            this.heartPending = false;
+            let sample = null;
+            if (Array.isArray(samples)) {
+              for (let i = 0; i < samples.length; i++) {
+                const item = samples[i];
+                if (item && item.dataType === 0 && heartRateValue(item.data, Date.now()) !== '--' &&
+                    (!sample || item.data.timeStamp > sample.timeStamp)) sample = item.data;
+              }
+            }
+            this.heartState = this.receiveSample(sample) ? '已读取最近测量' : '暂无有效测量记录';
+          }, fail: fail
+        });
+      } catch (e) { fail(e); }
+    }
+    // A failed query must not prevent subscription, and a failed subscription
+    // must not erase a successful query. Poll again once per visible minute.
+    if (this.subscribed) return;
+    if (!health || typeof health.subscribeSample !== 'function') {
+      this.subscriptionState = '监听不可用，定时查询';
+      return;
+    }
+    this.subscribed = true;
+    this.subscriptionState = '正在监听新测量';
+    const failSubscription = (data, code) => {
+      if (!this.active || run !== this.generation) return;
+      this.subscribed = false;
+      this.subscriptionState = '监听：' + apiFailure(data, code);
+    };
+    try {
+      health.subscribeSample({
+        dataType: 0,
+        callback: (sample) => {
+          if (!this.active || run !== this.generation) return;
+          if (this.receiveSample(sample)) this.subscriptionState = '新测量已更新';
+        }, fail: failSubscription
+      });
+    } catch (e) { failSubscription(e); }
+  },
+  animateDecor() {
+    if (!this.active || this.picker) return;
+    this.motionFrame = (this.motionFrame + 1) % 16;
+    if ((this.motionFrame === 5 || this.motionFrame === 15) && this.actionTimer === -1) {
+      if (this.scene === 'night') this.playPose([[0,380],[1,500]]);
+
+    }
+    const rain = this.background.indexOf('sunset') !== -1;
+    const wave = Math.sin(this.motionFrame * Math.PI / 8);
+    this.decoTop = rain ? 128 + this.motionFrame % 8 * 2 : 130 + Math.round(3 * wave);
+    this.alpha = rain ? 0.9 : 0.83 + 0.17 * wave;
+  }
+};
+</script>
+
+<style>
+.face { width: 390px; height: 450px; align-items: flex-start; justify-content: flex-start; }
+.background { width: 390px; height: 450px; }
+.layer { width: 390px; height: 450px; flex-shrink: 0; flex-direction: column; align-items: flex-start; justify-content: flex-start; }
+.deco { width: 390px; height: 212px; flex-shrink: 0; }
+.date-layer { padding-top: 17px; }
+.tag { width: 390px; height: 36px; }
+.date-row { padding-top: 17px; padding-left: 100px; flex-direction: row; }
+.date { width: 122px; height: 36px; text-align: center; color: #363049; font-size: 21px; font-weight: bold; }
+.weekday { width: 66px; height: 36px; text-align: center; color: #fffaf2; font-size: 18px; font-weight: bold; }
+.clock-layer { padding-left: 48px; padding-top: 56px; }
+.clock { width: 294px; height: 95px; flex-direction: row; }
+.digit { width: 66px; height: 95px; }
+.colon { width: 30px; height: 95px; }
+.left { padding-top: 353px; padding-left: 19px; }
+.right { padding-top: 353px; padding-left: 291px; }
+.metric { width: 76px; height: 30px; flex-shrink: 0; }
+.reading { width: 76px; height: 29px; font-size: 23px; font-weight: bold; text-align: center; color: #393449; }
+.age { width: 76px; height: 18px; font-size: 13px; text-align: center; color: #513653; }
+.speech { padding-left: 250px; padding-top: 151px; }
+.bubble { width: 132px; height: 60px; }
+.words { width: 132px; height: 46px; font-size: 19px; font-weight: bold; text-align: center; color: #40334c; }
+.actor { padding-left: 88px; padding-top: 226px; }
+.expression { width: 240px; height: 156px; }
+.topTap { width: 390px; height: 150px; background-color: rgba(0,0,0,0.001); }
+.actorTap { width: 390px; height: 300px; background-color: rgba(0,0,0,0.001); }
+.touch { width: 390px; height: 450px; flex-direction: column; background-color: rgba(0,0,0,0.001); }
+.menu { width: 390px; height: 450px; padding-top: 24px; flex-direction: column; align-items: center; justify-content: flex-start; background-color: #252334; }
+.heading { width: 340px; height: 37px; font-size: 28px; font-weight: bold; color: #fff8ee; text-align: center; }
+.status { width: 340px; height: 34px; font-size: 18px; color: #d0ccdf; text-align: center; }
+.row { width: 344px; height: 120px; flex-direction: row; align-items: center; justify-content: space-between; }
+.card { width: 166px; height: 108px; }
+.actions { width: 300px; height: 80px; flex-direction: row; align-items: center; justify-content: space-between; }
+.auto { width: 176px; height: 56px; border-radius: 28px; background-color: #d6f2ec; text-align: center; font-size: 22px; color: #262437; font-weight: bold; }
+.back { width: 112px; height: 56px; border-radius: 28px; background-color: #454158; text-align: center; font-size: 22px; color: #fff8ee; }
+</style>
+
+
+
+
+

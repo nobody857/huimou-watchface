@@ -1,0 +1,54 @@
+{
+  "package": "com.huimou.daylight.watch",
+  "versionName": "1.5.1",
+  "versionCode": 9,
+  "appCategory": [
+    "other"
+  ],
+  "config": {
+    "designWidth": 390
+  },
+  "deviceTypeList": [
+    "watch-square"
+  ],
+  "router": {
+    "entry": "watch926041",
+    "watchfaces": {
+      "watch926041": {
+        "id": 926041,
+        "name": "回眸",
+        "component": "index",
+        "edit": "",
+        "features": [
+          {
+            "name": "system.battery"
+          },
+          {
+            "name": "service.health"
+          }
+        ],
+        "params": {
+          "previewImage": [
+            "watch926041/assets/preview.png"
+          ],
+          "hpw": 1
+        }
+      }
+    }
+  },
+  "permissions": [
+    {
+      "name": "watch.permission.READ_HEALTH_DATA"
+    }
+  ],
+  "name": "回眸",
+  "features": [
+    {
+      "name": "system.battery"
+    },
+    {
+      "name": "service.health"
+    }
+  ]
+}
+
